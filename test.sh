@@ -23,7 +23,6 @@ perl ./check_rbl -H "${IP_ADDR}" \
     -s 0spamtrust.fusionzero.com \
     -s 0spamurl.fusionzero.com \
     -s abuse.spfbl.net \
-    -s access.redhawk.org \
     -s all.s5h.net \
     -s all.spamrats.com \
     -s auth.spamrats.com \
