@@ -25,6 +25,10 @@ check_rbl -H hostname --server servername [options]
 
 =head1 OPTIONS
 
+ -4, --ipv4
+   Only check IPv4 addresses with --host. Disable AAAA fallback.
+ -6, --ipv6
+   Only check IPv6 addresses with --host. Skip the A lookup for the host.
  -?, --usage
    Print usage information
  -h, --help
@@ -66,6 +70,21 @@ check_rbl -H hostname --server servername [options]
    Seconds before plugin times out (default: 15)
  -v, --verbose
    Show details for command-line debugging (can repeat up to 3 times)
+
+=head2 Target address selection
+
+By default, C<--host> selects the first A record. A successful lookup
+without an A record triggers an AAAA lookup. Only the first address of
+the selected family is checked. DNS errors and timeouts stop resolution.
+Use separate checks for dual-stack hosts:
+
+  check_rbl -4 -H mail.example.org -s zen.spamhaus.org
+  check_rbl -6 -H mail.example.org -s zen.spamhaus.org
+
+Combining C<-4> and C<-6>, passing an address of the wrong family or
+failing to resolve a host returns UNKNOWN. C<--force-ipv4-resolver>
+controls DNS transport independently. RBL lookups still request A
+records for both families. C<--url> skips host resolution.
 
 =head1 EXAMPLE
 

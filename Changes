@@ -2,6 +2,7 @@
 
         * check_rbl: Added per-zone return code filters for --server and plugins.ini (#1).
         * check_rbl: Implemented -A and optional --authoritative-fallback (#46).
+        * check_rbl: Added AAAA fallback for hostnames and -4/-6 selection (#65).
         * check_rbl.ini: Removed access.redhawk.org.
 
 2026-03-30  Matteo Corti  <matteo@corti.li>

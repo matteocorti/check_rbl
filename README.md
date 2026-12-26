@@ -11,6 +11,27 @@
 
 A Nagios plugin to check if an SMTP server is blacklisted
 
+## IPv4 and IPv6 targets
+
+With `-H`, check_rbl uses the first IPv4 address by default. If the DNS
+lookup succeeds without an A record, it tries AAAA and uses the first
+IPv6 address. Each run checks one address. To check both families on a
+dual-stack host, run two checks.
+
+```sh
+check_rbl -H mail.example.org -4 -s zen.spamhaus.org
+check_rbl -H mail.example.org -6 -s zen.spamhaus.org
+```
+
+Use `-4` (`--ipv4`) or `-6` (`--ipv6`) to restrict the target family.
+Combining them, supplying a conflicting literal address, or failing to
+resolve the requested family returns UNKNOWN. DNS errors and timeouts
+do not trigger AAAA fallback.
+
+`--force-ipv4-resolver` controls DNS transport independently of the target.
+For IPv6 targets the plugin reverses all 32 hexadecimal digits and queries
+the RBL for A records. URL checks with `-U` skip target address resolution.
+
 ## Authoritative DNS queries
 
 By default, check_rbl uses the system resolver or the resolver selected

@@ -44,7 +44,18 @@ sub Net::DNS::Resolver::bgsend {
           : $name eq 'ns.one.test' ? ('192.0.2.1') : ('192.0.2.2');
     }
     elsif ( $name eq 'mail.test' ) {
-        @data = ('192.0.2.10');
+        @data = $type eq 'A' ? ('192.0.2.10') : ('2001:db8::1');
+    }
+    elsif ( $name eq 'ipv6.test' ) {
+        $packet->push( answer => Net::DNS::RR->new(
+            'ipv6.test. 60 IN CNAME target.test.' ) );
+        if ( $type eq 'AAAA' ) {
+            $packet->push( answer => Net::DNS::RR->new(
+                'target.test. 60 IN AAAA 2001:db8::1' ) );
+        }
+    }
+    elsif ( $name eq 'error.test' ) {
+        $packet->header->rcode('SERVFAIL');
     }
     elsif ( $name =~ /[.]one[.]test$/ ) {
         @data = qw(127.255.255.254);
@@ -113,4 +124,29 @@ $out = run_case( 'parent', 1, '-U', 'example.org', '-A', '-s', 'sub.one.test' );
 like( $out, qr/recursive NS one[.]test/, 'look up enclosing zone from SOA' );
 like( $out, qr/direct A example[.]org[.]sub[.]one[.]test via 192[.]0[.]2[.]1/,
     'query original RBL name at parent authority' );
+# Host address selection is separate from RBL queries and DNS transport.
+my @host = ( '-s', 'one.test=127.255.255.254', '-H' );
+my $reverse = '1.' . ( '0.' x 23 ) . '8.b.d.0.1.0.0.2.one.test';
+$out = run_case( 'IPv6 fallback', 1, @host, 'ipv6.test.' );
+like( $out, qr/recursive A ipv6\.test .*\nQUERY recursive AAAA ipv6\.test /,
+    'try A then AAAA through CNAME' );
+like( $out, qr/recursive A \Q$reverse\E /, 'IPv6 nibbles reversed for RBL A query' );
+$out = run_case( 'dual stack', 1, @host, 'mail.test' );
+like( $out, qr/recursive A 10\.2\.0\.192\.one\.test/, 'prefer IPv4' );
+unlike( $out, qr/AAAA/, 'no extra query after A success' );
+for my $flag (qw(-6 --ipv6)) {
+    $out = run_case( $flag, 1, @host, 'mail.test', $flag, '--force-ipv4-resolver' );
+    unlike( $out, qr/recursive A mail\.test/, 'skip target A lookup' );
+    like( $out, qr/recursive A \Q$reverse\E /, 'IPv6 target with IPv4 resolver' );
+}
+for my $flag (qw(-4 --ipv4)) {
+    $out = run_case( $flag, 3, @host, 'ipv6.test', $flag );
+    unlike( $out, qr/AAAA/, 'IPv4 only disables fallback' );
+}
+run_case( 'conflicting flags', 3, @host, 'mail.test', '-4', '-6' );
+run_case( 'wrong IPv6 literal', 3, @host, '2001:db8::1', '-4' );
+run_case( 'wrong IPv4 literal', 3, @host, '192.0.2.10', '-6' );
+run_case( 'no addresses', 3, @host, 'empty.test' );
+$out = run_case( 'DNS error', 3, @host, 'error.test' );
+unlike( $out, qr/AAAA/, 'SERVFAIL does not imply missing A records' );
 done_testing();

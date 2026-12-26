@@ -341,14 +341,13 @@ sub authoritative_answers {
 sub mdns {
     my ( $names, $callback, $filters, $zones ) = @_;
     my $resolver = init_dns_resolver( $options->retry );
-    # Hostname validation has no RBL zone and always uses recursive DNS.
-    my $always = $zones && $options->get('authoritative');
+    my $always = $options->get('authoritative');
     my $answers = $always ? {} : dns_batch( $names, 'A', $resolver );
     my @direct;
     if ($always) {
         @direct = @{$names};
     }
-    elsif ( $zones && $options->get('authoritative-fallback') ) {
+    elsif ( $options->get('authoritative-fallback') ) {
         @direct = grep { blocked_response( $answers->{$_} ) } @{$names};
     }
 
@@ -392,31 +391,35 @@ sub validate {
     debug("validate($hostname, $ip)");
 
     if ( !is_ipv4($hostname) && !is_ipv6($hostname) ) {
-
+        $ip = undef;
         if ( is_hostname($hostname) ) {
-
-            mdns(
-                [$hostname],
-                sub {
-                    my ( $addr, $host ) = @_;
-                    $ip = $host;
+            my $resolver = init_dns_resolver( $options->retry );
+            # Select the target family independently of the DNS transport.
+            my @types;
+            push @types, 'A'    unless $options->ipv6;
+            push @types, 'AAAA' unless $options->ipv4;
+            for my $type (@types) {
+                my $packet = dns_batch( [$hostname], $type, $resolver )->{$hostname};
+                # Only a successful answer without an address warrants fallback.
+                last if !$packet || $packet->header->rcode ne 'NOERROR';
+                for my $rr ( $packet->answer ) {
+                    if ( $rr->type eq $type ) {
+                        $ip = $rr->address;
+                        last;
+                    }
                 }
-            );
-
-            if ( !$ip ) {
-                $plugin->nagios_exit(
-                    Monitoring::Plugin->UNKNOWN,
-                    'Cannot resolve ' . $hostname
-                );
+                last if defined $ip;
             }
-
         }
-
-        if ( !$ip ) {
+        if ( !defined $ip ) {
             $plugin->nagios_exit( Monitoring::Plugin->UNKNOWN,
                 'Cannot resolve ' . $hostname );
         }
-
+    }
+    elsif ( ( $options->ipv4 && is_ipv6($ip) )
+         || ( $options->ipv6 && is_ipv4($ip) ) ) {
+        $plugin->nagios_exit( Monitoring::Plugin->UNKNOWN,
+            'Host address does not match the selected IP family' );
     }
 
     if ( is_ipv6($ip) ) {
@@ -552,6 +555,18 @@ sub run {
     );
 
     $options->arg(
+        spec     => 'ipv4|4',
+        help     => 'Check only IPv4 targets with --host (A records)',
+        required => 0,
+    );
+
+    $options->arg(
+        spec     => 'ipv6|6',
+        help     => 'Check only IPv6 targets with --host (AAAA records)',
+        required => 0,
+    );
+
+    $options->arg(
         spec     => 'force-ipv4-resolver',
         help     => 'Forces IPv4 DNS resolvers',
         required => 0,
@@ -561,6 +576,11 @@ sub run {
 
     ###############
     # Sanity checks
+
+    if ( $options->ipv4 && $options->ipv6 ) {
+        $plugin->nagios_exit( Monitoring::Plugin->UNKNOWN,
+            '--ipv4 and --ipv6 cannot be combined' );
+    }
 
     if ( $options->workers < 1 ) {
         $plugin->nagios_exit( Monitoring::Plugin->UNKNOWN, '--workers must be positive' );
