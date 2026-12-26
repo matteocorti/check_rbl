@@ -1,3 +1,5 @@
+=encoding utf8
+
 =pod
 
 =head1 NAME
@@ -19,7 +21,7 @@ check_rbl -H hostname --server servername [options]
 =head1 REQUIRED ARGUMENTS
 
   -H, --host=STRING    SMTP server to check. If hostname is given, it will be resolved to its IP first.
-  -s, --server=STRING  RBL server (may be repeated)
+  -s, --server=STRING  RBL server with optional return codes (see CONFIGURATION)
 
 =head1 OPTIONS
 
@@ -101,6 +103,25 @@ check_updates depends on
 =head1 CONFIGURATION
 
 Options can be specified in an ini file. See https://www.monitoring-plugins.org/doc/extra-opts.html
+
+Use C<zone=IPv4> to select one DNS A record value or a semicolon-separated
+list in brackets to select several final octets. Quote brackets and
+semicolons in the shell.
+
+  check_rbl -H example.org -s 'bl.mailspike.net=127.0.0.[10;11;12]'
+
+Equivalent plugins.ini section with an additional zone:
+
+  [rbl]
+  server=bl.mailspike.net=127.0.0.[10;11;12]
+  server=hostkarma.junkemailfilter.com=127.0.0.2
+
+  check_rbl -H example.org --extra-opts=rbl@/etc/plugins.ini
+
+Any matching A record counts the zone once. Repeated filters for a zone
+are combined. A bare zone accepts any A record and overrides filters for
+that zone. With C<--whitelistings>, a zone without a matching code counts
+as missing. Invalid filters return UNKNOWN before DNS lookup.
 
 =head1 INCOMPATIBILITIES
 

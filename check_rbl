@@ -177,6 +177,42 @@ sub init_dns_resolver {
 }
 
 ##############################################################################
+# A bare zone accepts every A record. Merge repeated filters per zone.
+sub server_filters {
+    my %zones;
+    for my $spec (@_) {
+        my ( $zone, $filter ) = split /=/, $spec, 2;
+        return if !$zone;
+        $zone = lc $zone;
+        if ( !defined $filter ) {
+            $zones{$zone} = undef;
+            next;
+        }
+
+        my @codes = ($filter);
+        if ( $filter =~ /\A((?:[0-9]{1,3}[.]){3})\[([0-9;]+)\]\z/ ) {
+            my ( $prefix, $list ) = ( $1, $2 );
+            @codes = map { $prefix . $_ } split /;/, $list, -1;
+        }
+        for my $code (@codes) {
+            return unless is_ipv4($code);
+            next if exists $zones{$zone} && !defined $zones{$zone};
+            $zones{$zone}{$code} = 1;
+        }
+    }
+    return \%zones;
+}
+
+sub matching_address {
+    my ( $packet, $allowed ) = @_;
+    for my $rr ( $packet->answer ) {
+        next unless $rr->type eq 'A';
+        my $address = $rr->address;
+        return $address if !$allowed || $allowed->{$address};
+    }
+    return;
+}
+
 # Usage     : mdns(\@addresses, $callback)
 # Purpose   : Perform multiple DNS lookups in parallel
 # Returns   : n/a
@@ -190,7 +226,7 @@ sub init_dns_resolver {
 ## no critic (ProhibitExcessComplexity)
 sub mdns {
 
-    my ( $data, $callback ) = @_;
+    my ( $data, $callback, $filters ) = @_;
 
     # number of requests to have outstanding at any time
     my $workers = $options ? $options->workers() : 1;
@@ -284,22 +320,7 @@ sub mdns {
 
                 if ($answer) {
 
-                    foreach my $rr ( $answer->answer ) {
-
-                        debug('Processing answer');
-
-                        ## no critic(ProhibitDeepNests)
-                        if ( !( $rr->type eq 'A' ) ) {
-                            next;
-                        }
-
-                        $host = $rr->address;
-
-                        debug("host = $host");
-
-                        # take just the first answer
-                        last;
-                    }
+                    $host = matching_address( $answer, $filters && $filters->{$addr} );
                 }
                 else {
 
@@ -461,7 +482,7 @@ sub run {
 
     $options->arg(
         spec     => 'server|s=s@',
-        help     => 'RBL server (may be repeated)',
+        help     => 'RBL zone, optionally zone=127.0.0.2 or zone=127.0.0.[2;10] (may be repeated)',
         required => 1,
     );
 
@@ -558,6 +579,12 @@ sub run {
         );
     }
 
+    my $zones = server_filters( @{ $options->server } );
+    if ( !$zones ) {
+        $plugin->nagios_exit( Monitoring::Plugin->UNKNOWN,
+            'Invalid RBL server or return code filter' );
+    }
+
 # if present remove the trailing dot from the FQDN
 # see https://serverfault.com/questions/803033/should-i-append-a-dot-at-the-end-of-my-dns-urls
     my $host = $options->host;
@@ -602,7 +629,7 @@ s/(\d{1,3}) [.] (\d{1,3}) [.] (\d{1,3}) [.] (\d{1,3})/$4.$3.$2.$1/mxs;
         $check_object = $options->url;
     }
 
-    my @servers = @{ $options->server };
+    my @servers = sort keys %{$zones};
 
     verbose 'Using ' . $options->timeout . " as global script timeout\n";
     alarm $options->timeout;
@@ -624,8 +651,10 @@ s/(\d{1,3}) [.] (\d{1,3}) [.] (\d{1,3}) [.] (\d{1,3})/$4.$3.$2.$1/mxs;
 
     # build address lists
     my @addrs;
+    my %filters;
     foreach my $server (@servers) {
         my $local_ip = $check_prefix . q{.} . $server;
+        $filters{$local_ip} = $zones->{$server};
         push @addrs, $local_ip;
     }
 
@@ -666,7 +695,8 @@ s/(\d{1,3}) [.] (\d{1,3}) [.] (\d{1,3}) [.] (\d{1,3})/$4.$3.$2.$1/mxs;
                     push @listed, $addr;
                 }
             }
-        }
+        },
+        \%filters
     );
 
     my $total = scalar @listed;

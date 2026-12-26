@@ -28,6 +28,27 @@ Needs ```Data::Validate::Domain``` 0.12 to handle fully qualified host names wit
 check_rbl -H example.org -t 60 -c 1 -w 1 -s cbl.abuseat.org -s spamsources.fabel.dk -s mail-abuse.blacklist.jippg.org -s korea.services.net -s psbl.surriel.com -s dyna.spamrats.com -s noptr.spamrats.com -s spam.spamrats.com -s bl.spamcop.net -s pbl.spamhaus.org -s sbl.spamhaus.org -s xbl.spamhaus.org -s db.wpbl.info -s dnsbl.kempt.net -s rbl.schulte.org -s sbl-xbl.spamhaus.org -s zen.spamhaus.org -s dnsbl.dronebl.org -s dnsbl.spfbl.net -s z.mailspike.net
 ```
 
+### Filter DNS return codes
+
+To count only selected A records, quote the server argument in the shell.
+
+```sh
+check_rbl -H example.org -s 'bl.mailspike.net=127.0.0.[10;11;12]'
+```
+
+For multiple zones, put one entry per line in `plugins.ini` and run
+`check_rbl -H example.org --extra-opts=rbl@/etc/plugins.ini`.
+
+```ini
+[rbl]
+server=bl.mailspike.net=127.0.0.[10;11;12]
+server=hostkarma.junkemailfilter.com=127.0.0.2
+```
+
+A zone counts once if any A record matches. Repeated filters for the same
+zone are combined. Replace any unfiltered entry for that zone, since a bare
+zone accepts every A record. Invalid filters return UNKNOWN.
+
 ### See also
 
 [Comparison of DNS blacklists](https://en.wikipedia.org/wiki/Comparison_of_DNS_blacklists) on Wikipedia for a list.
