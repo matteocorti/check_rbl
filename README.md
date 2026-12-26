@@ -11,12 +11,28 @@
 
 A Nagios plugin to check if an SMTP server is blacklisted
 
-## Note
+## Authoritative DNS queries
 
-Some blacklister as Spamhaus ban DNS queries from public DNS
-resolvers as Google resulting in no host being listed. If you are
-experiencing problems with the plugin just try the DNS query with a
-tool as nslookup to check your DNS configuration.
+By default, check_rbl uses the system resolver or the resolver selected
+with `-n`. Some RBLs return `127.255.255.254` when they reject a query
+through a public resolver. Enable the optional fallback to retry only
+affected zones directly.
+
+```sh
+check_rbl -H mail.example.org -s zen.spamhaus.org --authoritative-fallback
+check_rbl -H mail.example.org -s zen.spamhaus.org -A
+```
+
+Use `-A` (`--authoritative`) to query each RBL directly from the start.
+It takes precedence over fallback and cannot be combined with `-n`.
+Fallback can use `-n` for the initial query and NS discovery. The block
+code is checked before return code filters, which apply to the final answer.
+
+Both modes use recursive DNS to resolve the host and discover nameserver
+addresses. Direct queries require outbound DNS access. Failed discovery,
+an invalid direct response or another block returns UNKNOWN. An authoritative
+NXDOMAIN means the entry is absent. Allow enough time with `-t` for the
+additional DNS lookups.
 
 ## Known bugs and problems
 

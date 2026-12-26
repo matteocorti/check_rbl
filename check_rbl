@@ -21,7 +21,7 @@ package main;
 use strict;
 use warnings;
 
-our $VERSION = '1.8.1';
+our $VERSION = '1.9.0';
 
 use Capture::Tiny qw(capture);
 use Data::Validate::Domain qw(is_hostname);
@@ -179,8 +179,9 @@ sub init_dns_resolver {
 ##############################################################################
 # A bare zone accepts every A record. Merge repeated filters per zone.
 sub server_filters {
+    my @specs = @_;
     my %zones;
-    for my $spec (@_) {
+    for my $spec (@specs) {
         my ( $zone, $filter ) = split /=/, $spec, 2;
         return if !$zone;
         $zone = lc $zone;
@@ -213,169 +214,166 @@ sub matching_address {
     return;
 }
 
-# Usage     : mdns(\@addresses, $callback)
-# Purpose   : Perform multiple DNS lookups in parallel
-# Returns   : n/a
-# See also  : Perl Net::DNS module mresolv in examples
-#
-# Resolves all IPs in C<@addresses> in parallel.
-# If answer is found C<$callback> is called with arguments as: $name, $host.
-#
-# Author: Elan Ruusamae <glen@delfi.ee>, (c) 1999-2010
-
-## no critic (ProhibitExcessComplexity)
-sub mdns {
-
-    my ( $data, $callback, $filters ) = @_;
-
-    # number of requests to have outstanding at any time
-    my $workers = $options ? $options->workers() : 1;
-
-    # timeout per query (seconds)
-    my $timeout = $options ? $options->get('query-timeout') : $DEFAULT_TIMEOUT;
-    my $res     = init_dns_resolver( $options ? $options->retry() : 0 );
-
+# Each socket must be read by the resolver that sent its query.
+# An empty string marks a timeout, undef a transport error.
+sub dns_batch {
+    my ( $names, $type, $resolver, $direct ) = @_;
+    my @pending = @{$names};
     my $sel = IO::Select->new();
-    my $eof = 0;
+    my ( %active, %answers );
 
-    my @addrs = @{$data};
-
-    my %addrs;
-    while (1) {
-
-        #----------------------------------------------------------------------
-        # Read names until we've filled our quota of outstanding requests.
-        #----------------------------------------------------------------------
-
-        while ( !$eof && $sel->count() < $workers ) {
-
-            my $name = shift @addrs;
-
-            if ( !defined $name ) {
-                debug('reading...EOF.');
-                $eof = 1;
-                last;
+    while ( @pending || $sel->count() ) {
+        while ( @pending && $sel->count() < $options->workers ) {
+            my $name = shift @pending;
+            my $res = $direct ? $direct->{$name} : $resolver;
+            debug("Querying $name ($type)");
+            my $sock = $res->bgsend( $name, $type );
+            if ( !$sock ) {
+                verbose "DNS query error for $name: " . $res->errorstring;
+                $answers{$name} = undef;
+                next;
             }
-
-            # TODO
-            # get the authoritative name server
-            # to be implemented
-
-            if ( defined $options && defined $options->get('authoritative') ) {
-
-             # we initialize a default query to get the authoritative nameserver
-
-                printf "-A not yet implemented\n";
-
-            }
-
-            debug("reading...$name");
-
-            my $sock = $res->bgsend($name);
-
-            if ( !defined $sock ) {
-                verbose 'DNS query error: ' . $res->errorstring;
-                verbose "Skipping $name";
-            }
-            else {
-
-                # we store in a hash the query we made, as parsing it back from
-                # response gives different ip for ips with multiple hosts
-                $addrs{$sock} = $name;
-                $sel->add($sock);
-                debug( "name = $name, outstanding = " . $sel->count() );
-
-            }
-
+            $active{$sock} = [ $name, $res ];
+            $sel->add($sock);
         }
-
-        #----------------------------------------------------------------------
-        # Wait for any replies.  Remove any replies from the outstanding pool.
-        #----------------------------------------------------------------------
-
-        my @ready;
-        my $timed_out = 1;
-
-        debug('waiting for replies');
-
-        @ready = $sel->can_read($timeout);
-
-        while (@ready) {
-
-            $timed_out = 0;
-
-            debug( 'replies received: ' . scalar @ready );
-
-            foreach my $sock (@ready) {
-
-                debug('handling a reply');
-
-                my $addr = $addrs{$sock};
-                delete $addrs{$sock};
-                $sel->remove($sock);
-
-                my $answer = $res->bgread($sock);
-
-                my $host;
-
-                if ($answer) {
-
-                    $host = matching_address( $answer, $filters && $filters->{$addr} );
-                }
-                else {
-
-                    debug( 'no answer: ' . $res->errorstring() );
-
-                }
-
-                if ( defined $host ) {
-
-                    debug("callback( $addr, $host )");
-
-                }
-                else {
-
-                    debug("callback( $addr, <undefined> )");
-
-                }
-
-                &{$callback}( $addr, $host );
-            }
-
-            @ready = $sel->can_read(0);
-
+        next unless $sel->count();
+        my @ready = $sel->can_read( $options->get('query-timeout') );
+        my $timeout = !@ready;
+        @ready = $sel->handles() if $timeout;
+        for my $sock (@ready) {
+            my ( $name, $res ) = @{ delete $active{$sock} };
+            $sel->remove($sock);
+            $answers{$name} = $timeout ? q{} : $res->bgread($sock);
         }
+    }
+    return \%answers;
+}
 
-        #----------------------------------------------------------------------
-        # If we timed out waiting for replies, remove all entries from the
-        # outstanding pool.
-        #----------------------------------------------------------------------
+sub blocked_response {
+    my ($packet) = @_;
+    return 0 if !$packet;
+    for my $rr ( $packet->answer ) {
+        return 1 if $rr->type eq 'A' && $rr->address eq '127.255.255.254';
+    }
+    return 0;
+}
 
-        if ($timed_out) {
+sub direct_resolver {
+    my (@ips) = @_;
+    my $res = Net::DNS::Resolver->new();
+    $res->recurse(0);
+    $res->retry( $options->retry ) if $options->retry;
+    $res->debug(2) if $options->debug;
+    my @configured = $res->nameservers(@ips);
+    return @configured ? $res : undef;
+}
 
-            debug('timeout: clearing the outstanding pool.');
-
-            foreach my $sock ( $sel->handles() ) {
-                my $addr = $addrs{$sock};
-                delete $addrs{$sock};
-                $sel->remove($sock);
-
-                # callback for hosts that timed out
-                &{$callback}( $addr, q{} );
-            }
+sub zone_nameservers {
+    my ( $resolver, @zones ) = @_;
+    my $ns = dns_batch( \@zones, 'NS', $resolver );
+    # Some RBL names are below a zone cut. A negative NS answer can
+    # identify the enclosing zone via its authority section.
+    my %parents;
+    for my $zone (@zones) {
+        my $packet = $ns->{$zone};
+        next unless $packet && $packet->header->rcode eq 'NOERROR';
+        next if grep { $_->type eq 'NS' } $packet->answer;
+        for my $rr ( $packet->authority ) {
+            next unless $rr->type eq 'SOA';
+            my $parent = lc $rr->name;
+            next unless length $parent && $zone =~ /[.]\Q$parent\E[.]?\z/i;
+            push @{ $parents{$parent} }, $zone;
+            last;
         }
-
-        debug( 'outstanding = ' . $sel->count() . ", eof = $eof" );
-
-        #----------------------------------------------------------------------
-        # We're done if there are no outstanding queries and we've read EOF.
-        #----------------------------------------------------------------------
-
-        last if ( $sel->count() == 0 ) && $eof;
+    }
+    if (%parents) {
+        my $records = dns_batch( [ keys %parents ], 'NS', $resolver );
+        for my $parent ( keys %parents ) {
+            $ns->{$_} = $records->{$parent} for @{ $parents{$parent} };
+        }
     }
 
-    return;
+    return $ns;
+}
 
+# Resolve the NS targets with the recursive resolver, never with the
+# non-recursive resolver used for the final RBL query.
+sub authoritative_answers {
+    my ( $names, $zones, $resolver ) = @_;
+    my @zones = map { $zones->{$_} } @{$names};
+    my $ns = zone_nameservers( $resolver, @zones );
+    my ( %targets, %addresses, %direct );
+    for my $zone (@zones) {
+        my $packet = $ns->{$zone};
+        next unless $packet && $packet->header->rcode eq 'NOERROR';
+        for my $rr ( $packet->answer ) {
+            next unless $rr->type eq 'NS';
+            my $target = lc $rr->nsdname;
+            push @{ $targets{$zone} }, $target;
+            $addresses{$target} = [];
+        }
+    }
+
+    my @targets = sort keys %addresses;
+    my @types = $options->get('force-ipv4-resolver') ? ('A') : qw(A AAAA);
+    for my $type (@types) {
+        my $records = dns_batch( \@targets, $type, $resolver );
+        for my $target (@targets) {
+            my $packet = $records->{$target};
+            next unless $packet && $packet->header->rcode eq 'NOERROR';
+            push @{ $addresses{$target} },
+              map { $_->address } grep { $_->type eq $type } $packet->answer;
+        }
+    }
+
+    for my $name ( @{$names} ) {
+        my $zone = $zones->{$name};
+        my @ips = map { @{ $addresses{$_} } } @{ $targets{$zone} || [] };
+        $direct{$name} = direct_resolver(@ips) if @ips;
+        $plugin->nagios_exit( Monitoring::Plugin->UNKNOWN,
+            "Cannot find an authoritative nameserver for $zone" )
+          unless $direct{$name};
+        debug("Authoritative nameservers for $zone: @ips");
+    }
+    return dns_batch( $names, 'A', undef, \%direct );
+}
+
+sub mdns {
+    my ( $names, $callback, $filters, $zones ) = @_;
+    my $resolver = init_dns_resolver( $options->retry );
+    # Hostname validation has no RBL zone and always uses recursive DNS.
+    my $always = $zones && $options->get('authoritative');
+    my $answers = $always ? {} : dns_batch( $names, 'A', $resolver );
+    my @direct;
+    if ($always) {
+        @direct = @{$names};
+    }
+    elsif ( $zones && $options->get('authoritative-fallback') ) {
+        @direct = grep { blocked_response( $answers->{$_} ) } @{$names};
+    }
+
+    if (@direct) {
+        my $result = authoritative_answers( \@direct, $zones, $resolver );
+        for my $name (@direct) {
+            my $packet = $result->{$name};
+            my $zone = $zones->{$name};
+            $plugin->nagios_exit( Monitoring::Plugin->UNKNOWN,
+                "Invalid or missing authoritative response for $zone" )
+              unless $packet && $packet->header->aa
+              && $packet->header->rcode =~ /\A(?:NOERROR|NXDOMAIN)\z/
+              && !blocked_response($packet);
+            $answers->{$name} = $packet;
+        }
+    }
+
+    for my $name ( @{$names} ) {
+        my $packet = $answers->{$name};
+        my $host = $packet
+          ? matching_address( $packet, $filters && $filters->{$name} )
+          : $packet;
+        $callback->( $name, $host );
+    }
+    return;
 }
 
 ##############################################################################
@@ -548,6 +546,12 @@ sub run {
     );
 
     $options->arg(
+        spec     => 'authoritative-fallback',
+        help     => 'Retry RBL queries directly on receiving 127.255.255.254',
+        required => 0,
+    );
+
+    $options->arg(
         spec     => 'force-ipv4-resolver',
         help     => 'Forces IPv4 DNS resolvers',
         required => 0,
@@ -557,6 +561,10 @@ sub run {
 
     ###############
     # Sanity checks
+
+    if ( $options->workers < 1 ) {
+        $plugin->nagios_exit( Monitoring::Plugin->UNKNOWN, '--workers must be positive' );
+    }
 
     if ( $options->critical < $options->warning ) {
         $plugin->nagios_exit( Monitoring::Plugin->UNKNOWN,
@@ -575,7 +583,7 @@ sub run {
         && defined $options->nameserver )
     {
         $plugin->nagios_exit( Monitoring::Plugin->UNKNOWN,
-'--or authoritative and --nameserver cannot be specified at the same time'
+'--authoritative and --nameserver cannot be specified at the same time'
         );
     }
 
@@ -651,9 +659,10 @@ s/(\d{1,3}) [.] (\d{1,3}) [.] (\d{1,3}) [.] (\d{1,3})/$4.$3.$2.$1/mxs;
 
     # build address lists
     my @addrs;
-    my %filters;
+    my ( %filters, %query_zones );
     foreach my $server (@servers) {
         my $local_ip = $check_prefix . q{.} . $server;
+        $query_zones{$local_ip} = $server;
         $filters{$local_ip} = $zones->{$server};
         push @addrs, $local_ip;
     }
@@ -696,7 +705,7 @@ s/(\d{1,3}) [.] (\d{1,3}) [.] (\d{1,3}) [.] (\d{1,3})/$4.$3.$2.$1/mxs;
                 }
             }
         },
-        \%filters
+        \%filters, \%query_zones
     );
 
     my $total = scalar @listed;

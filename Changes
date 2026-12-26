@@ -1,3 +1,9 @@
+2026-12-26  Matteo Corti  <matteo@corti.li>
+
+        * check_rbl: Added per-zone return code filters for --server and plugins.ini (#1).
+        * check_rbl: Implemented -A and optional --authoritative-fallback (#46).
+        * check_rbl.ini: Removed access.redhawk.org.
+
 2026-03-30  Matteo Corti  <matteo@corti.li>
 
         * check_rbl.ini: Removed  spamdown.org

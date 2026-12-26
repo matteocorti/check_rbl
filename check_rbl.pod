@@ -12,7 +12,7 @@ check_rbl is a Nagios plugin to check SMTP black- or white- listing status
 
 =head1 VERSION
 
-Version 1.7.0
+Version 1.9.0
 
 =head1 SYNOPSIS
 
@@ -54,6 +54,14 @@ check_rbl -H hostname --server servername [options]
    Append string at the end of the plugin output
  -n, --nameserver=STRING
    Use this nameserver IP as DNS resolver (only one server is supported)
+ -A, --authoritative
+   Query each RBL directly using its authoritative nameservers.
+   Incompatible with -n. Takes precedence over --authoritative-fallback.
+ --authoritative-fallback
+   Retry a zone directly if any A record is 127.255.255.254 (off by default).
+   The initial lookup and NS discovery use the system resolver or -n.
+ --force-ipv4-resolver
+   Use IPv4 for DNS transport and skip AAAA lookups for nameservers.
  -t, --timeout=INTEGER
    Seconds before plugin times out (default: 15)
  -v, --verbose
@@ -122,6 +130,19 @@ Any matching A record counts the zone once. Repeated filters for a zone
 are combined. A bare zone accepts any A record and overrides filters for
 that zone. With C<--whitelistings>, a zone without a matching code counts
 as missing. Invalid filters return UNKNOWN before DNS lookup.
+
+=head2 Authoritative DNS queries
+
+  check_rbl -H mail.example.org -s zen.spamhaus.org -A
+  check_rbl -H mail.example.org -s zen.spamhaus.org --authoritative-fallback
+
+Both modes discover NS records and their addresses using recursive DNS.
+Only the RBL queries are sent directly with recursion disabled. Fallback
+checks for the block code before applying the configured return code
+filters. It retries each affected zone once. An authoritative NXDOMAIN
+or an empty successful answer indicates no listing. Failed discovery,
+a missing or non-authoritative direct answer, a DNS error or a repeated
+block returns UNKNOWN. The global timeout includes discovery and retries.
 
 =head1 INCOMPATIBILITIES
 

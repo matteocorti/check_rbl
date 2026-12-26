@@ -35,6 +35,7 @@ t/00_modules.t
 t/01_validation.t
 t/02_codespell.t
 t/03_return_codes.t
+t/04_authoritative.t
 test.sh
 test_script.sh
 TODO
