@@ -13,15 +13,10 @@ use Test::More;
 our $VERSION = '0.001';
 
 sub run_codespell {
-    
+
     my $stderr = gensym();
 
-    my $pid = open3(
-        undef,
-        my $stdout,
-        $stderr,
-        'codespell',
-    );
+    my $pid = open3( undef, my $stdout, $stderr, 'codespell', );
 
     my $out = do { local $INPUT_RECORD_SEPARATOR = undef; <$stdout> };
     my $err = do { local $INPUT_RECORD_SEPARATOR = undef; <$stderr> };
@@ -29,14 +24,13 @@ sub run_codespell {
     waitpid $pid, 0;
     my $exit_code = WEXITSTATUS($CHILD_ERROR);
 
-    return ($exit_code, $out . $err);
+    return ( $exit_code, $out . $err );
 }
-
 
 # Ensure codespell is available
 my $codespell = can_run('codespell');
 
-if (!$codespell) {
+if ( !$codespell ) {
     plan skip_all => 'codespell is not installed';
     exit;
 }
@@ -44,9 +38,10 @@ if (!$codespell) {
 # Run codespell
 my ( $exit_code, $output ) = run_codespell();
 
-if ($exit_code == 0) {
+if ( $exit_code == 0 ) {
     pass('No spelling errors found by codespell');
-} else {
+}
+else {
     fail('Spelling errors found by codespell');
     diag($output);
 }
